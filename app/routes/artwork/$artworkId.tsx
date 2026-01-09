@@ -15,11 +15,11 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   const user = await requireUser(request);
   const { supabase } = createServerClient(request);
 
+  // First get the artwork with collection info
   const { data: artwork, error } = await supabase
     .from("artworks")
     .select(`
       *,
-      contributor:profiles(name, email),
       collection:collections(
         id,
         title,
@@ -30,7 +30,19 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     .eq("id", params.artworkId)
     .single();
 
+  // Get contributor profile separately since there's no direct FK from artworks to profiles
+  let contributor = null;
+  if (artwork?.contributor_id) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("name, email")
+      .eq("id", artwork.contributor_id)
+      .single();
+    contributor = profile;
+  }
+
   if (error || !artwork) {
+    console.error("Artwork load error:", error, "artworkId:", params.artworkId);
     throw new Response("Artwork not found", { status: 404 });
   }
 
@@ -49,13 +61,14 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   return {
     artwork,
     collection,
+    contributor,
     isContributor,
     userId: user.id,
   };
 }
 
 export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
-  const { artwork, collection, isContributor } = loaderData;
+  const { artwork, collection, contributor, isContributor } = loaderData;
 
   return (
     <Layout
@@ -124,9 +137,7 @@ export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
               <div className="flex items-center justify-between text-sm">
                 <span className="text-muted-foreground">Contributed by</span>
                 <span className="font-medium">
-                  {(artwork.contributor as any)?.name ||
-                    (artwork.contributor as any)?.email ||
-                    "Unknown"}
+                  {contributor?.name || contributor?.email || "Unknown"}
                 </span>
               </div>
 

@@ -1,13 +1,24 @@
+import { redirect } from "react-router";
+import { getUser } from "~/lib/auth.server";
 import type { Route } from "./+types/home";
-import { Welcome } from "../welcome/welcome";
 
-export function meta({}: Route.MetaArgs) {
+export function meta() {
   return [
-    { title: "New React Router App" },
-    { name: "description", content: "Welcome to React Router!" },
+    { title: "museo." },
+    { name: "description", content: "Collaborative art curation platform" },
   ];
 }
 
+export async function loader({ request }: Route.LoaderArgs) {
+  const user = await getUser(request);
+
+  if (user) {
+    throw redirect("/dashboard");
+  }
+
+  throw redirect("/auth/login");
+}
+
 export default function Home() {
-  return <Welcome />;
+  return null;
 }

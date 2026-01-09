@@ -5,23 +5,14 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
+  useNavigation,
 } from "react-router";
 
 import type { Route } from "./+types/root";
+import { Toaster } from "~/components/ui/sonner";
 import "./app.css";
 
-export const links: Route.LinksFunction = () => [
-  { rel: "preconnect", href: "https://fonts.googleapis.com" },
-  {
-    rel: "preconnect",
-    href: "https://fonts.gstatic.com",
-    crossOrigin: "anonymous",
-  },
-  {
-    rel: "stylesheet",
-    href: "https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap",
-  },
-];
+export const links: Route.LinksFunction = () => [];
 
 export function Layout({ children }: { children: React.ReactNode }) {
   return (
@@ -32,8 +23,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Meta />
         <Links />
       </head>
-      <body>
+      <body className="min-h-screen bg-background font-sans antialiased">
         {children}
+        <Toaster position="top-right" richColors />
         <ScrollRestoration />
         <Scripts />
       </body>
@@ -41,8 +33,32 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
+function GlobalLoadingIndicator() {
+  const navigation = useNavigation();
+  const isNavigating = Boolean(navigation.location);
+
+  return (
+    <div
+      className={`fixed top-0 left-0 right-0 z-50 h-0.5 transition-opacity duration-150 ${
+        isNavigating ? "opacity-100" : "opacity-0"
+      }`}
+    >
+      <div
+        className={`h-full bg-primary ${
+          isNavigating ? "animate-loading-bar" : ""
+        }`}
+      />
+    </div>
+  );
+}
+
 export default function App() {
-  return <Outlet />;
+  return (
+    <>
+      <GlobalLoadingIndicator />
+      <Outlet />
+    </>
+  );
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {

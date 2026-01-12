@@ -8,10 +8,33 @@ import { Textarea } from "~/components/ui/textarea";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/components/ui/tabs";
 import { Badge } from "~/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Layout } from "~/components/layout";
 import { requireUser } from "~/lib/auth.server";
 import { createServerClient } from "~/lib/supabase.server";
 import type { Route } from "./+types/$id.upload";
+
+// Color palette schema for artwork metadata
+const colorPaletteSchema = z.object({
+  temperature: z.enum(["warm", "cool", "neutral", "mixed"]).nullable(),
+  saturation: z.enum(["vibrant", "muted", "monochromatic"]).nullable(),
+  brightness: z.enum(["light", "dark", "high-contrast"]).nullable(),
+  dominantColors: z.array(z.string()).default([]),
+}).nullable();
+
+// Metadata schema for artwork analysis
+const metadataSchema = z.object({
+  artMovement: z.array(z.string()).default([]),
+  timePeriod: z.string().nullable(),
+  genre: z.string().nullable(),
+  subjectTags: z.array(z.string()).default([]),
+  colorPalette: colorPaletteSchema,
+  complexity: z.enum(["simple", "moderate", "complex"]).nullable(),
+  representationalLevel: z.enum(["photorealistic", "realistic", "stylized", "semi-abstract", "abstract"]).nullable(),
+  mood: z.array(z.string()).default([]),
+  medium: z.string().nullable(),
+  brushwork: z.enum(["smooth", "visible", "impasto", "flat", "gestural", "mixed"]).nullable(),
+}).nullable();
 
 const artworkSchema = z.object({
   title: z.string().min(1, "Title is required").max(200),
@@ -20,6 +43,8 @@ const artworkSchema = z.object({
   imageData: z.string().min(1, "Image is required"),
   imageMimeType: z.string().min(1),
   sourceUrl: z.string().url().optional().or(z.literal("")),
+  yearCreated: z.number().int().min(1).max(2100).optional(),
+  metadata: metadataSchema.optional(),
 });
 
 export function meta() {
@@ -95,6 +120,21 @@ export async function action({ request, params }: Route.ActionArgs) {
   const imageData = formData.get("imageData") as string;
   const imageMimeType = formData.get("imageMimeType") as string;
   const sourceUrl = formData.get("sourceUrl") as string;
+  const yearCreatedStr = formData.get("yearCreated") as string;
+  const metadataStr = formData.get("metadata") as string;
+
+  // Parse yearCreated if present
+  const yearCreated = yearCreatedStr ? parseInt(yearCreatedStr, 10) : undefined;
+
+  // Parse metadata if present
+  let metadata;
+  if (metadataStr) {
+    try {
+      metadata = JSON.parse(metadataStr);
+    } catch {
+      // Ignore invalid JSON
+    }
+  }
 
   const result = artworkSchema.safeParse({
     title,
@@ -103,13 +143,16 @@ export async function action({ request, params }: Route.ActionArgs) {
     imageData,
     imageMimeType,
     sourceUrl: sourceUrl || undefined,
+    yearCreated: yearCreated && !isNaN(yearCreated) ? yearCreated : undefined,
+    metadata,
   });
 
   if (!result.success) {
     return { error: result.error.issues[0].message };
   }
 
-  const { error } = await supabase.from("artworks").insert({
+  // Build the insert object
+  const insertData: Record<string, unknown> = {
     collection_id: params.id!,
     contributor_id: user.id,
     title,
@@ -118,7 +161,28 @@ export async function action({ request, params }: Route.ActionArgs) {
     image_data: imageData,
     image_mime_type: imageMimeType,
     source_url: sourceUrl || null,
-  });
+  };
+
+  // Add metadata fields if available
+  if (metadata) {
+    insertData.art_movement = metadata.artMovement || null;
+    insertData.time_period = metadata.timePeriod || null;
+    insertData.genre = metadata.genre || null;
+    insertData.subject_tags = metadata.subjectTags || null;
+    insertData.color_palette = metadata.colorPalette || null;
+    insertData.complexity = metadata.complexity || null;
+    insertData.representational_level = metadata.representationalLevel || null;
+    insertData.mood = metadata.mood || null;
+    insertData.medium = metadata.medium || null;
+    insertData.brushwork = metadata.brushwork || null;
+    insertData.metadata_analyzed = true;
+  }
+
+  if (yearCreated && !isNaN(yearCreated)) {
+    insertData.year_created = yearCreated;
+  }
+
+  const { error } = await supabase.from("artworks").insert(insertData);
 
   if (error) {
     console.error("Insert error:", error);
@@ -142,37 +206,80 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
   const [title, setTitle] = useState("");
   const [artistName, setArtistName] = useState("");
   const [description, setDescription] = useState("");
+  const [yearCreated, setYearCreated] = useState<number | null>(null);
+  const [metadata, setMetadata] = useState<z.infer<typeof metadataSchema>>(null);
 
   const validTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-  const maxSize = 5 * 1024 * 1024; // 5MB
+  const heicTypes = ["image/heic", "image/heif"];
+  const maxSize = 10 * 1024 * 1024; // 10MB for HEIC (they're larger), will be smaller after conversion
+
+  const isHeicFile = (file: File): boolean => {
+    // Check MIME type
+    if (heicTypes.includes(file.type.toLowerCase())) return true;
+    // Check file extension (some browsers don't report correct MIME for HEIC)
+    const ext = file.name.toLowerCase().split('.').pop();
+    return ext === 'heic' || ext === 'heif';
+  };
 
   const processFile = async (file: File) => {
     setImageError("");
     setIsProcessing(true);
 
-    if (!validTypes.includes(file.type)) {
-      setImageError("Please upload a JPEG, PNG, WebP, or GIF image");
+    const isHeic = isHeicFile(file);
+
+    if (!validTypes.includes(file.type) && !isHeic) {
+      setImageError("Please upload a JPEG, PNG, WebP, GIF, or HEIC image");
       setIsProcessing(false);
       return;
     }
 
     if (file.size > maxSize) {
-      setImageError("Image must be under 5MB. Try compressing it first");
+      setImageError("Image must be under 10MB. Try compressing it first");
       setIsProcessing(false);
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setImageData(reader.result as string);
-      setImageMimeType(file.type);
+    try {
+      let processedBlob: Blob = file;
+      let mimeType = file.type;
+
+      // Convert HEIC to JPEG using dynamic import to avoid SSR issues
+      if (isHeic) {
+        setImageError(""); // Clear any previous error
+        const heic2any = (await import("heic2any")).default;
+        const convertedBlob = await heic2any({
+          blob: file,
+          toType: "image/jpeg",
+          quality: 0.9,
+        });
+        // heic2any can return array for multi-image HEIC, we take first
+        processedBlob = Array.isArray(convertedBlob) ? convertedBlob[0] : convertedBlob;
+        mimeType = "image/jpeg";
+      }
+
+      // Check converted size (HEIC converts to larger JPEG sometimes)
+      if (processedBlob.size > 5 * 1024 * 1024) {
+        setImageError("Converted image is too large (over 5MB). Try a smaller image");
+        setIsProcessing(false);
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        setImageData(reader.result as string);
+        setImageMimeType(mimeType);
+        setIsProcessing(false);
+      };
+      reader.onerror = () => {
+        setImageError("Failed to read the image file");
+        setIsProcessing(false);
+      };
+      reader.readAsDataURL(processedBlob);
+    } catch (err) {
+      console.error("Image processing error:", err);
+      setImageError("Failed to process image. If this is a HEIC file, try converting it to JPEG first");
       setIsProcessing(false);
-    };
-    reader.onerror = () => {
-      setImageError("Failed to read the image file");
-      setIsProcessing(false);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -203,17 +310,40 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
       }
 
       const contentType = response.headers.get("content-type") || "";
-      const mimeType = contentType.split(";")[0];
+      let mimeType = contentType.split(";")[0];
 
-      if (!validTypes.includes(mimeType)) {
-        setImageError("URL does not point to a valid image (JPEG, PNG, WebP, or GIF)");
+      // Check if it's a HEIC file (by content-type or URL extension)
+      const urlLower = urlInput.toLowerCase();
+      const isHeicUrl = heicTypes.includes(mimeType) || urlLower.endsWith('.heic') || urlLower.endsWith('.heif');
+
+      if (!validTypes.includes(mimeType) && !isHeicUrl) {
+        setImageError("URL does not point to a valid image (JPEG, PNG, WebP, GIF, or HEIC)");
         setIsProcessing(false);
         return;
       }
 
-      const blob = await response.blob();
+      let blob = await response.blob();
       if (blob.size > maxSize) {
-        setImageError("Image from URL is too large (must be under 5MB)");
+        setImageError("Image from URL is too large (must be under 10MB)");
+        setIsProcessing(false);
+        return;
+      }
+
+      // Convert HEIC to JPEG
+      if (isHeicUrl) {
+        const heic2any = (await import("heic2any")).default;
+        const convertedBlob = await heic2any({
+          blob,
+          toType: "image/jpeg",
+          quality: 0.9,
+        });
+        blob = Array.isArray(convertedBlob) ? convertedBlob[0] : convertedBlob;
+        mimeType = "image/jpeg";
+      }
+
+      // Check converted size
+      if (blob.size > 5 * 1024 * 1024) {
+        setImageError("Converted image is too large (over 5MB). Try a smaller image");
         setIsProcessing(false);
         return;
       }
@@ -229,8 +359,14 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
         setIsProcessing(false);
       };
       reader.readAsDataURL(blob);
-    } catch {
-      setImageError("Could not fetch the image. Please check the URL");
+    } catch (err) {
+      console.error("URL fetch error:", err);
+      // Check for CORS or network errors
+      if (err instanceof TypeError && err.message.includes("fetch")) {
+        setImageError("Cannot fetch this image due to cross-origin restrictions. Try downloading the image and uploading it directly instead.");
+      } else {
+        setImageError("Could not fetch or process the image. Please check the URL or try uploading the file directly.");
+      }
       setIsProcessing(false);
     }
   };
@@ -243,6 +379,8 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
     setTitle("");
     setArtistName("");
     setDescription("");
+    setYearCreated(null);
+    setMetadata(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
@@ -264,9 +402,21 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
       if (result.error) {
         setImageError(result.error);
       } else {
+        // Set identification fields if available
         if (result.title) setTitle(result.title);
         if (result.artistName) setArtistName(result.artistName);
         if (result.description) setDescription(result.description);
+        if (result.yearCreated) setYearCreated(result.yearCreated);
+
+        // Set metadata if available
+        if (result.metadata) {
+          setMetadata(result.metadata);
+        }
+
+        // Show a helpful message if artwork wasn't identified but metadata was extracted
+        if (!result.identified && result.metadata) {
+          setImageError("Artwork not recognized. Please enter title and artist manually. Visual analysis has been captured.");
+        }
       }
     } catch {
       setImageError("Failed to analyze image");
@@ -325,6 +475,8 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
 
             <input type="hidden" name="imageData" value={imageData} />
             <input type="hidden" name="imageMimeType" value={imageMimeType} />
+            {yearCreated && <input type="hidden" name="yearCreated" value={yearCreated} />}
+            {metadata && <input type="hidden" name="metadata" value={JSON.stringify(metadata)} />}
 
             {/* Image Upload */}
             <Card>
@@ -379,7 +531,7 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
                         <input
                           ref={fileInputRef}
                           type="file"
-                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif"
                           onChange={handleFileChange}
                           className="hidden"
                         />
@@ -390,7 +542,7 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
                           <p className="mb-1">
                             {isProcessing ? "Processing..." : "Drop an image here or click to browse"}
                           </p>
-                          <p className="text-sm">JPEG, PNG, WebP, or GIF up to 5MB</p>
+                          <p className="text-sm">JPEG, PNG, WebP, GIF, or HEIC up to 10MB</p>
                         </div>
                       </div>
                     </TabsContent>
@@ -474,6 +626,367 @@ export default function UploadArtwork({ loaderData, actionData }: Route.Componen
                 )}
               </CardContent>
             </Card>
+
+            {/* Metadata Section - shown after AI analysis */}
+            {metadata && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="font-serif">Visual Analysis</CardTitle>
+                  <CardDescription>
+                    AI-extracted metadata for preference analysis. You can edit these if needed.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-6">
+                  {/* Style & Era */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="genre">Genre</Label>
+                      <Select
+                        value={metadata.genre || ""}
+                        onValueChange={(value) => setMetadata(prev => prev ? { ...prev, genre: value } : null)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select genre" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="History Painting">History Painting</SelectItem>
+                          <SelectItem value="Portrait">Portrait</SelectItem>
+                          <SelectItem value="Genre Scene">Genre Scene</SelectItem>
+                          <SelectItem value="Landscape">Landscape</SelectItem>
+                          <SelectItem value="Seascape">Seascape</SelectItem>
+                          <SelectItem value="Cityscape">Cityscape</SelectItem>
+                          <SelectItem value="Still Life">Still Life</SelectItem>
+                          <SelectItem value="Animal">Animal</SelectItem>
+                          <SelectItem value="Abstract">Abstract</SelectItem>
+                          <SelectItem value="Religious">Religious</SelectItem>
+                          <SelectItem value="Mythological">Mythological</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="timePeriod">Time Period</Label>
+                      <Select
+                        value={metadata.timePeriod || ""}
+                        onValueChange={(value) => setMetadata(prev => prev ? { ...prev, timePeriod: value } : null)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select time period" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Ancient">Ancient</SelectItem>
+                          <SelectItem value="Medieval">Medieval</SelectItem>
+                          <SelectItem value="Renaissance">Renaissance</SelectItem>
+                          <SelectItem value="Baroque">Baroque</SelectItem>
+                          <SelectItem value="18th Century">18th Century</SelectItem>
+                          <SelectItem value="19th Century">19th Century</SelectItem>
+                          <SelectItem value="Early 20th Century">Early 20th Century</SelectItem>
+                          <SelectItem value="Late 20th Century">Late 20th Century</SelectItem>
+                          <SelectItem value="Contemporary">Contemporary</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {/* Art Movements */}
+                  <div className="space-y-2">
+                    <Label>Art Movement(s)</Label>
+                    <div className="flex flex-wrap gap-2">
+                      {metadata.artMovement?.map((movement, idx) => (
+                        <Badge key={idx} variant="secondary" className="gap-1">
+                          {movement}
+                          <button
+                            type="button"
+                            onClick={() => setMetadata(prev => prev ? {
+                              ...prev,
+                              artMovement: prev.artMovement?.filter((_, i) => i !== idx) || []
+                            } : null)}
+                            className="ml-1 hover:text-destructive"
+                          >
+                            ×
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                    <Input
+                      placeholder="Add movement and press Enter"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const value = e.currentTarget.value.trim();
+                          if (value && !metadata.artMovement?.includes(value)) {
+                            setMetadata(prev => prev ? {
+                              ...prev,
+                              artMovement: [...(prev.artMovement || []), value]
+                            } : null);
+                            e.currentTarget.value = '';
+                          }
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {/* Visual Properties */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="space-y-2">
+                      <Label>Complexity</Label>
+                      <Select
+                        value={metadata.complexity || ""}
+                        onValueChange={(value) => setMetadata(prev => prev ? { ...prev, complexity: value as "simple" | "moderate" | "complex" } : null)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="simple">Simple</SelectItem>
+                          <SelectItem value="moderate">Moderate</SelectItem>
+                          <SelectItem value="complex">Complex</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Style Level</Label>
+                      <Select
+                        value={metadata.representationalLevel || ""}
+                        onValueChange={(value) => setMetadata(prev => prev ? { ...prev, representationalLevel: value as "photorealistic" | "realistic" | "stylized" | "semi-abstract" | "abstract" } : null)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="photorealistic">Photorealistic</SelectItem>
+                          <SelectItem value="realistic">Realistic</SelectItem>
+                          <SelectItem value="stylized">Stylized</SelectItem>
+                          <SelectItem value="semi-abstract">Semi-Abstract</SelectItem>
+                          <SelectItem value="abstract">Abstract</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Brushwork</Label>
+                      <Select
+                        value={metadata.brushwork || ""}
+                        onValueChange={(value) => setMetadata(prev => prev ? { ...prev, brushwork: value as "smooth" | "visible" | "impasto" | "flat" | "gestural" | "mixed" } : null)}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="smooth">Smooth</SelectItem>
+                          <SelectItem value="visible">Visible</SelectItem>
+                          <SelectItem value="impasto">Impasto</SelectItem>
+                          <SelectItem value="flat">Flat</SelectItem>
+                          <SelectItem value="gestural">Gestural</SelectItem>
+                          <SelectItem value="mixed">Mixed</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {/* Color Palette */}
+                  {metadata.colorPalette && (
+                    <div className="space-y-4">
+                      <Label className="text-base font-medium">Color Palette</Label>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="space-y-2">
+                          <Label className="text-sm text-muted-foreground">Temperature</Label>
+                          <Select
+                            value={metadata.colorPalette.temperature || ""}
+                            onValueChange={(value) => setMetadata(prev => prev ? {
+                              ...prev,
+                              colorPalette: { ...prev.colorPalette!, temperature: value as "warm" | "cool" | "neutral" | "mixed" }
+                            } : null)}
+                          >
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="warm">Warm</SelectItem>
+                              <SelectItem value="cool">Cool</SelectItem>
+                              <SelectItem value="neutral">Neutral</SelectItem>
+                              <SelectItem value="mixed">Mixed</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label className="text-sm text-muted-foreground">Saturation</Label>
+                          <Select
+                            value={metadata.colorPalette.saturation || ""}
+                            onValueChange={(value) => setMetadata(prev => prev ? {
+                              ...prev,
+                              colorPalette: { ...prev.colorPalette!, saturation: value as "vibrant" | "muted" | "monochromatic" }
+                            } : null)}
+                          >
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="vibrant">Vibrant</SelectItem>
+                              <SelectItem value="muted">Muted</SelectItem>
+                              <SelectItem value="monochromatic">Monochromatic</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label className="text-sm text-muted-foreground">Brightness</Label>
+                          <Select
+                            value={metadata.colorPalette.brightness || ""}
+                            onValueChange={(value) => setMetadata(prev => prev ? {
+                              ...prev,
+                              colorPalette: { ...prev.colorPalette!, brightness: value as "light" | "dark" | "high-contrast" }
+                            } : null)}
+                          >
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="light">Light</SelectItem>
+                              <SelectItem value="dark">Dark</SelectItem>
+                              <SelectItem value="high-contrast">High Contrast</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <Label className="text-sm text-muted-foreground">Dominant Colors</Label>
+                        <div className="flex flex-wrap gap-2">
+                          {metadata.colorPalette.dominantColors?.map((color, idx) => (
+                            <Badge key={idx} variant="outline" className="gap-1">
+                              {color}
+                              <button
+                                type="button"
+                                onClick={() => setMetadata(prev => prev ? {
+                                  ...prev,
+                                  colorPalette: {
+                                    ...prev.colorPalette!,
+                                    dominantColors: prev.colorPalette?.dominantColors?.filter((_, i) => i !== idx) || []
+                                  }
+                                } : null)}
+                                className="ml-1 hover:text-destructive"
+                              >
+                                ×
+                              </button>
+                            </Badge>
+                          ))}
+                        </div>
+                        <Input
+                          placeholder="Add color and press Enter"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const value = e.currentTarget.value.trim();
+                              if (value && !metadata.colorPalette?.dominantColors?.includes(value)) {
+                                setMetadata(prev => prev ? {
+                                  ...prev,
+                                  colorPalette: {
+                                    ...prev.colorPalette!,
+                                    dominantColors: [...(prev.colorPalette?.dominantColors || []), value]
+                                  }
+                                } : null);
+                                e.currentTarget.value = '';
+                              }
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mood */}
+                  <div className="space-y-2">
+                    <Label>Mood</Label>
+                    <div className="flex flex-wrap gap-2">
+                      {metadata.mood?.map((m, idx) => (
+                        <Badge key={idx} variant="secondary" className="gap-1">
+                          {m}
+                          <button
+                            type="button"
+                            onClick={() => setMetadata(prev => prev ? {
+                              ...prev,
+                              mood: prev.mood?.filter((_, i) => i !== idx) || []
+                            } : null)}
+                            className="ml-1 hover:text-destructive"
+                          >
+                            ×
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                    <Select
+                      value=""
+                      onValueChange={(value) => {
+                        if (value && !metadata.mood?.includes(value)) {
+                          setMetadata(prev => prev ? {
+                            ...prev,
+                            mood: [...(prev.mood || []), value]
+                          } : null);
+                        }
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Add mood" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="joyful">Joyful</SelectItem>
+                        <SelectItem value="serene">Serene</SelectItem>
+                        <SelectItem value="melancholic">Melancholic</SelectItem>
+                        <SelectItem value="dramatic">Dramatic</SelectItem>
+                        <SelectItem value="mysterious">Mysterious</SelectItem>
+                        <SelectItem value="playful">Playful</SelectItem>
+                        <SelectItem value="somber">Somber</SelectItem>
+                        <SelectItem value="romantic">Romantic</SelectItem>
+                        <SelectItem value="tense">Tense</SelectItem>
+                        <SelectItem value="peaceful">Peaceful</SelectItem>
+                        <SelectItem value="energetic">Energetic</SelectItem>
+                        <SelectItem value="contemplative">Contemplative</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Medium & Subject Tags */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="medium">Medium</Label>
+                      <Input
+                        id="medium"
+                        value={metadata.medium || ""}
+                        onChange={(e) => setMetadata(prev => prev ? { ...prev, medium: e.target.value } : null)}
+                        placeholder="e.g., Oil on canvas"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Subject Tags</Label>
+                      <div className="flex flex-wrap gap-1 min-h-[24px]">
+                        {metadata.subjectTags?.slice(0, 5).map((tag, idx) => (
+                          <Badge key={idx} variant="outline" className="text-xs gap-1">
+                            {tag}
+                            <button
+                              type="button"
+                              onClick={() => setMetadata(prev => prev ? {
+                                ...prev,
+                                subjectTags: prev.subjectTags?.filter((_, i) => i !== idx) || []
+                              } : null)}
+                              className="hover:text-destructive"
+                            >
+                              ×
+                            </button>
+                          </Badge>
+                        ))}
+                        {metadata.subjectTags && metadata.subjectTags.length > 5 && (
+                          <Badge variant="outline" className="text-xs">+{metadata.subjectTags.length - 5} more</Badge>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
             <div className="flex gap-3">
               <Button type="button" variant="outline" className="flex-1" asChild>

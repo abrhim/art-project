@@ -1,13 +1,22 @@
 import { useState, useEffect } from "react";
-import { Link } from "react-router";
-import { Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import { Link, Form, redirect, useNavigation, useFetcher } from "react-router";
+import { Maximize2, X, ZoomIn, ZoomOut, RotateCcw, Pencil, Trash2, ChevronDown, ChevronUp, ScanSearch } from "lucide-react";
 import { TransformWrapper, TransformComponent, useControls } from "react-zoom-pan-pinch";
+import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import { Layout } from "~/components/layout";
 import { requireUser } from "~/lib/auth.server";
 import { createServerClient } from "~/lib/supabase.server";
 import type { Route } from "./+types/$artworkId";
+
+// Type for color palette
+interface ColorPalette {
+  temperature?: string | null;
+  saturation?: string | null;
+  brightness?: string | null;
+  dominantColors?: string[];
+}
 
 export function meta({ data }: Route.MetaArgs) {
   const title = data?.artwork?.title || "Artwork";
@@ -66,8 +75,112 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     collection,
     contributor,
     isContributor,
+    isCollectionOwner,
     userId: user.id,
   };
+}
+
+export async function action({ request, params }: Route.ActionArgs) {
+  const user = await requireUser(request);
+  const { supabase } = createServerClient(request);
+
+  const formData = await request.formData();
+  const intent = formData.get("intent") as string;
+
+  // Get artwork to check permissions
+  const { data: artwork } = await supabase
+    .from("artworks")
+    .select(`
+      *,
+      collection:collections(id, creator_id)
+    `)
+    .eq("id", params.artworkId)
+    .single();
+
+  if (!artwork) {
+    return { error: "Artwork not found" };
+  }
+
+  const isContributor = artwork.contributor_id === user.id;
+  const isCollectionOwner = (artwork.collection as any)?.creator_id === user.id;
+
+  // Only contributor or collection owner can modify
+  if (!isContributor && !isCollectionOwner) {
+    return { error: "Access denied" };
+  }
+
+  if (intent === "delete") {
+    const { error } = await supabase
+      .from("artworks")
+      .delete()
+      .eq("id", params.artworkId);
+
+    if (error) {
+      console.error("Delete error:", error);
+      return { error: "Failed to delete artwork" };
+    }
+
+    return redirect(`/collections/${(artwork.collection as any).id}`);
+  }
+
+  if (intent === "analyze") {
+    // Call the analyze-artwork API endpoint
+    const baseUrl = new URL(request.url).origin;
+    const analyzeResponse = await fetch(`${baseUrl}/api/analyze-artwork`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ imageData: artwork.image_data }),
+    });
+
+    if (!analyzeResponse.ok) {
+      const errorData = await analyzeResponse.json();
+      return { error: errorData.error || "Failed to analyze artwork" };
+    }
+
+    const analysis = await analyzeResponse.json();
+
+    // Update artwork with analysis results
+    const updateData: Record<string, unknown> = {
+      metadata_analyzed: true,
+    };
+
+    // Update identification fields if AI identified the artwork
+    if (analysis.identified) {
+      if (analysis.title) updateData.title = analysis.title;
+      if (analysis.artistName) updateData.artist_name = analysis.artistName;
+      if (analysis.description) updateData.description = analysis.description;
+      if (analysis.yearCreated) updateData.year_created = analysis.yearCreated;
+    }
+
+    // Update metadata fields
+    if (analysis.metadata) {
+      const meta = analysis.metadata;
+      if (meta.artMovement) updateData.art_movement = meta.artMovement;
+      if (meta.timePeriod) updateData.time_period = meta.timePeriod;
+      if (meta.genre) updateData.genre = meta.genre;
+      if (meta.subjectTags) updateData.subject_tags = meta.subjectTags;
+      if (meta.colorPalette) updateData.color_palette = meta.colorPalette;
+      if (meta.complexity) updateData.complexity = meta.complexity;
+      if (meta.representationalLevel) updateData.representational_level = meta.representationalLevel;
+      if (meta.mood) updateData.mood = meta.mood;
+      if (meta.medium) updateData.medium = meta.medium;
+      if (meta.brushwork) updateData.brushwork = meta.brushwork;
+    }
+
+    const { error: updateError } = await supabase
+      .from("artworks")
+      .update(updateData)
+      .eq("id", params.artworkId);
+
+    if (updateError) {
+      console.error("Update error:", updateError);
+      return { error: "Failed to save analysis results" };
+    }
+
+    return { success: true, analyzed: true };
+  }
+
+  return { error: "Unknown action" };
 }
 
 function ZoomControls() {
@@ -159,9 +272,30 @@ function ImageViewer({
   );
 }
 
-export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
-  const { artwork, collection, contributor, isContributor } = loaderData;
+export default function ArtworkDetail({ loaderData, actionData }: Route.ComponentProps) {
+  const { artwork, collection, contributor, isContributor, isCollectionOwner } = loaderData;
   const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const [showMetadata, setShowMetadata] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const navigation = useNavigation();
+  const analyzeFetcher = useFetcher();
+  const isDeleting = navigation.state === "submitting" && navigation.formData?.get("intent") === "delete";
+  const isAnalyzing = analyzeFetcher.state === "submitting";
+
+  const canModify = isContributor || isCollectionOwner;
+  const hasMetadata = artwork.metadata_analyzed || artwork.genre || artwork.art_movement?.length > 0;
+  const colorPalette = artwork.color_palette as ColorPalette | null;
+
+  // Get error/success from both action and fetcher
+  const analyzeError = analyzeFetcher.data?.error;
+  const analyzeSuccess = analyzeFetcher.data?.analyzed;
+
+  // Show toast when analysis completes
+  useEffect(() => {
+    if (analyzeSuccess) {
+      toast.success("Visual metadata extracted successfully.");
+    }
+  }, [analyzeSuccess]);
 
   return (
     <Layout
@@ -272,7 +406,216 @@ export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
                   </a>
                 </div>
               )}
+
+              {artwork.year_created && (
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">Year Created</span>
+                  <span className="font-medium">{artwork.year_created}</span>
+                </div>
+              )}
+
+              {artwork.medium && (
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">Medium</span>
+                  <span className="font-medium">{artwork.medium}</span>
+                </div>
+              )}
             </div>
+
+            {/* Visual Analysis Metadata */}
+            {hasMetadata && (
+              <div className="pt-4 border-t border-border space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setShowMetadata(!showMetadata)}
+                  className="flex items-center justify-between w-full text-sm group"
+                >
+                  <span className="text-muted-foreground group-hover:text-foreground transition-colors">
+                    Visual Analysis
+                  </span>
+                  <span className="font-medium flex items-center gap-1 text-muted-foreground group-hover:text-foreground transition-colors">
+                    {showMetadata ? "Hide" : "Show"}
+                    {showMetadata ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </span>
+                </button>
+
+                {showMetadata && (
+                  <div className="space-y-3">
+                    {artwork.genre && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Genre</span>
+                        <span className="font-medium">{artwork.genre}</span>
+                      </div>
+                    )}
+
+                    {artwork.time_period && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Period</span>
+                        <span className="font-medium">{artwork.time_period}</span>
+                      </div>
+                    )}
+
+                    {artwork.art_movement && artwork.art_movement.length > 0 && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Movement</span>
+                        <span className="font-medium text-right">
+                          {artwork.art_movement.join(", ")}
+                        </span>
+                      </div>
+                    )}
+
+                    {artwork.complexity && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Complexity</span>
+                        <span className="font-medium capitalize">{artwork.complexity}</span>
+                      </div>
+                    )}
+
+                    {artwork.representational_level && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Style</span>
+                        <span className="font-medium capitalize">{artwork.representational_level}</span>
+                      </div>
+                    )}
+
+                    {artwork.brushwork && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Brushwork</span>
+                        <span className="font-medium capitalize">{artwork.brushwork}</span>
+                      </div>
+                    )}
+
+                    {colorPalette?.temperature && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Color Temperature</span>
+                        <span className="font-medium capitalize">{colorPalette.temperature}</span>
+                      </div>
+                    )}
+
+                    {colorPalette?.saturation && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Saturation</span>
+                        <span className="font-medium capitalize">{colorPalette.saturation}</span>
+                      </div>
+                    )}
+
+                    {colorPalette?.brightness && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Brightness</span>
+                        <span className="font-medium capitalize">{colorPalette.brightness}</span>
+                      </div>
+                    )}
+
+                    {colorPalette?.dominantColors && colorPalette.dominantColors.length > 0 && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Dominant Colors</span>
+                        <span className="font-medium text-right">
+                          {colorPalette.dominantColors.join(", ")}
+                        </span>
+                      </div>
+                    )}
+
+                    {artwork.mood && artwork.mood.length > 0 && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Mood</span>
+                        <span className="font-medium capitalize text-right">
+                          {artwork.mood.join(", ")}
+                        </span>
+                      </div>
+                    )}
+
+                    {artwork.subject_tags && artwork.subject_tags.length > 0 && (
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">Subjects</span>
+                        <span className="font-medium text-right max-w-[200px] truncate" title={artwork.subject_tags.join(", ")}>
+                          {artwork.subject_tags.slice(0, 4).join(", ")}
+                          {artwork.subject_tags.length > 4 && ` +${artwork.subject_tags.length - 4}`}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            {canModify && (
+              <div className="mt-6 pt-4 border-t border-border">
+                {actionData?.error && (
+                  <div className="mb-4 bg-destructive/10 text-destructive text-sm p-3 rounded border border-destructive/20">
+                    {actionData.error}
+                  </div>
+                )}
+
+                {analyzeError && (
+                  <div className="mb-4 bg-destructive/10 text-destructive text-sm p-3 rounded border border-destructive/20">
+                    {analyzeError}
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-3">
+                  {/* Extract Visual Metadata button - only show when no metadata exists */}
+                  {!hasMetadata && (
+                    <analyzeFetcher.Form method="post">
+                      <input type="hidden" name="intent" value="analyze" />
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        className="w-full"
+                        disabled={isAnalyzing}
+                      >
+                        <ScanSearch className="w-4 h-4 mr-2" />
+                        {isAnalyzing ? "Extracting..." : "Extract Visual Metadata"}
+                      </Button>
+                    </analyzeFetcher.Form>
+                  )}
+
+                  <div className="flex gap-3">
+                    <Button variant="outline" asChild className="flex-1">
+                      <Link to={`/artwork/${artwork.id}/edit`}>
+                        <Pencil className="w-4 h-4 mr-2" />
+                        Edit
+                      </Link>
+                    </Button>
+
+                    {showDeleteConfirm ? (
+                      <div className="flex-1 flex gap-2">
+                        <Form method="post" className="flex-1">
+                          <input type="hidden" name="intent" value="delete" />
+                          <Button
+                            type="submit"
+                            variant="destructive"
+                            className="w-full"
+                            disabled={isDeleting}
+                          >
+                            {isDeleting ? "Deleting..." : "Confirm Delete"}
+                          </Button>
+                        </Form>
+                        <Button
+                          variant="outline"
+                          onClick={() => setShowDeleteConfirm(false)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        className="flex-1 text-destructive hover:text-destructive hover:bg-destructive/10"
+                        onClick={() => setShowDeleteConfirm(true)}
+                      >
+                        <Trash2 className="w-4 h-4 mr-2" />
+                        Delete
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </main>

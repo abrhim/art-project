@@ -36,6 +36,7 @@ export default [
     route(":surveyId/complete", "routes/surveys/$surveyId.complete.tsx"),
   ]),
 
-  // Artwork detail (protected)
+  // Artwork routes (protected)
   route("artwork/:artworkId", "routes/artwork/$artworkId.tsx"),
+  route("artwork/:artworkId/edit", "routes/artwork/$artworkId.edit.tsx"),
 ] satisfies RouteConfig;

@@ -40,14 +40,54 @@ export async function action({ request }: Route.ActionArgs) {
             {
               parts: [
                 {
-                  text: `Analyze this artwork image and provide the following information in JSON format:
+                  text: `Analyze this painting/artwork image. You must respond with JSON only.
+
+STEP 1 - CONTENT CHECK:
+If the image contains pornographic, sexually explicit, or inappropriate content, respond ONLY with:
+{"error": "inappropriate_content", "message": "This image contains inappropriate content and cannot be uploaded."}
+
+STEP 2 - ARTWORK IDENTIFICATION:
+You must ONLY identify artworks that are FAMOUS and that you are 100% CERTAIN about. This means:
+- The artwork must be a well-known, widely published piece (e.g., Mona Lisa, Starry Night, The Scream)
+- You must be absolutely certain of both the title AND the artist
+- If you have ANY doubt, leave title and artistName as null
+
+STEP 3 - METADATA EXTRACTION (ALWAYS DO THIS):
+Regardless of whether you can identify the artwork, you MUST analyze the visual properties of the image.
+
+Respond with this JSON structure:
 {
-  "title": "The title or name of the artwork if recognizable, otherwise suggest a descriptive title",
-  "artistName": "The artist's name if you can identify it, otherwise null",
-  "description": "A brief 1-2 sentence description of the artwork, including style, medium, subject matter, and any notable characteristics"
+  "identified": true/false,
+  "title": "The exact title" or null if unknown,
+  "artistName": "Artist's full name" or null if unknown,
+  "description": "1-2 sentence description" or null if unknown,
+  "yearCreated": year as number or null if unknown,
+
+  "metadata": {
+    "artMovement": ["array of applicable styles/movements"],
+    "timePeriod": "one of: Ancient, Medieval, Renaissance, Baroque, 18th Century, 19th Century, Early 20th Century, Late 20th Century, Contemporary",
+    "genre": "one of: History Painting, Portrait, Genre Scene, Landscape, Seascape, Cityscape, Still Life, Animal, Abstract, Religious, Mythological",
+    "subjectTags": ["specific subject elements like: flowers, woman, child, horse, ocean, forest, fruit, etc."],
+    "colorPalette": {
+      "temperature": "one of: warm, cool, neutral, mixed",
+      "saturation": "one of: vibrant, muted, monochromatic",
+      "brightness": "one of: light, dark, high-contrast",
+      "dominantColors": ["list 2-4 main colors like: blue, gold, crimson, earth tones, pastels, etc."]
+    },
+    "complexity": "one of: simple, moderate, complex",
+    "representationalLevel": "one of: photorealistic, realistic, stylized, semi-abstract, abstract",
+    "mood": ["1-3 moods from: joyful, serene, melancholic, dramatic, mysterious, playful, somber, romantic, tense, peaceful, energetic, contemplative"],
+    "medium": "best guess of medium like: Oil on canvas, Watercolor, Acrylic, Fresco, Tempera, Pastel, Mixed media, or Unknown",
+    "brushwork": "one of: smooth, visible, impasto, flat, gestural, mixed"
+  }
 }
 
-If this is a famous or recognizable artwork, provide the actual title and artist. If not, suggest an appropriate title and leave artistName as null. Always provide a description.
+Art Movement options include (pick all that apply): Renaissance, Mannerism, Baroque, Rococo, Neoclassicism, Romanticism, Realism, Impressionism, Post-Impressionism, Expressionism, Fauvism, Cubism, Futurism, Dadaism, Surrealism, Abstract Expressionism, Pop Art, Minimalism, Contemporary, Folk Art, Academic Art, Pre-Raphaelite, Art Nouveau, Art Deco, or other specific movements.
+
+CRITICAL:
+- For title/artistName: When in doubt, use null. Do NOT guess or make up names.
+- For metadata: ALWAYS provide your best visual analysis. This should be based on what you SEE in the image.
+- The metadata analysis is separate from identification - you can analyze visual properties of any painting.
 
 Respond ONLY with valid JSON, no other text.`,
                 },
@@ -61,8 +101,8 @@ Respond ONLY with valid JSON, no other text.`,
             },
           ],
           generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: 500,
+            temperature: 0.3,
+            maxOutputTokens: 1500,
           },
         }),
       }
@@ -86,11 +126,39 @@ Respond ONLY with valid JSON, no other text.`,
     const cleanedText = text.replace(/```json\n?/g, "").replace(/```\n?/g, "").trim();
     const analysis = JSON.parse(cleanedText);
 
-    return Response.json({
-      title: analysis.title || "",
-      artistName: analysis.artistName || "",
-      description: analysis.description || "",
-    });
+    // Handle error responses from the AI
+    if (analysis.error === "inappropriate_content") {
+      return Response.json({
+        error: analysis.message || "This image contains inappropriate content and cannot be uploaded."
+      }, { status: 400 });
+    }
+
+    // Build response with identification info and metadata
+    const responseData: Record<string, unknown> = {
+      identified: analysis.identified || false,
+      title: analysis.title || null,
+      artistName: analysis.artistName || null,
+      description: analysis.description || null,
+      yearCreated: analysis.yearCreated || null,
+    };
+
+    // Include metadata if present
+    if (analysis.metadata) {
+      responseData.metadata = {
+        artMovement: analysis.metadata.artMovement || [],
+        timePeriod: analysis.metadata.timePeriod || null,
+        genre: analysis.metadata.genre || null,
+        subjectTags: analysis.metadata.subjectTags || [],
+        colorPalette: analysis.metadata.colorPalette || null,
+        complexity: analysis.metadata.complexity || null,
+        representationalLevel: analysis.metadata.representationalLevel || null,
+        mood: analysis.metadata.mood || [],
+        medium: analysis.metadata.medium || null,
+        brushwork: analysis.metadata.brushwork || null,
+      };
+    }
+
+    return Response.json(responseData);
   } catch (error) {
     console.error("Error analyzing artwork:", error);
     return Response.json({ error: "Failed to analyze artwork" }, { status: 500 });

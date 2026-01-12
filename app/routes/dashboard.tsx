@@ -1,6 +1,7 @@
 import { Link, Form } from "react-router";
+import { Plus, Eye, Image } from "lucide-react";
 import { Button } from "~/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
+import { Card } from "~/components/ui/card";
 import { Badge } from "~/components/ui/badge";
 import { EmptyState } from "~/components/empty-state";
 import { Layout } from "~/components/layout";
@@ -16,24 +17,24 @@ export async function loader({ request }: Route.LoaderArgs) {
   const user = await requireUser(request);
   const { supabase } = createServerClient(request);
 
-  // Get collections created by user
+  // Get collections created by user with artworks for thumbnails
   const { data: ownedCollections } = await supabase
     .from("collections")
     .select(`
       *,
-      artworks(count),
+      artworks(*),
       surveys(count)
     `)
     .eq("creator_id", user.id)
     .order("created_at", { ascending: false });
 
-  // Get collections user is invited to
+  // Get collections user is invited to with artworks
   const { data: invitedCollections } = await supabase
     .from("collection_invites")
     .select(`
       collection:collections(
         *,
-        artworks(count),
+        artworks(*),
         surveys(count),
         creator:profiles!collections_creator_id_fkey(name, email)
       )
@@ -92,21 +93,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
 
         {!hasCollections ? (
           <EmptyState
-            icon={
-              <svg
-                className="w-16 h-16"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={1}
-                  d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
-                />
-              </svg>
-            }
+            icon={<Image className="w-16 h-16" strokeWidth={1} />}
             title="No collections yet"
             description="Start by creating your first collection to gather artwork and invite collaborators."
             action={
@@ -123,7 +110,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 <h2 className="font-serif text-lg font-semibold mb-4">
                   Created by You
                 </h2>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                <div className="space-y-4">
                   {ownedCollections.map((collection) => (
                     <CollectionCard
                       key={collection.id}
@@ -141,7 +128,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 <h2 className="font-serif text-lg font-semibold mb-4">
                   Shared With You
                 </h2>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                <div className="space-y-4">
                   {invitedCollections.map((collection: any) => (
                     <CollectionCard
                       key={collection.id}
@@ -166,53 +153,92 @@ function CollectionCard({
   collection: any;
   isOwner: boolean;
 }) {
-  const artworkCount = collection.artworks?.[0]?.count ?? 0;
+  // Sort artworks by created_at (newest first) and get the array
+  const artworks = [...(collection.artworks || [])].sort(
+    (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+  const artworkCount = artworks.length;
   const surveyCount = collection.surveys?.[0]?.count ?? 0;
 
   return (
-    <Card className="hover:shadow-md transition-shadow">
-      <CardHeader className="pb-3">
-        <div className="flex items-start justify-between">
-          <div className="space-y-1">
-            <CardTitle className="font-serif text-lg">
+    <Card className="w-full p-6">
+      <div className="flex items-start justify-between gap-8">
+        {/* Left side - Collection info */}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-3 mb-2">
+            <h3 className="font-serif text-2xl font-semibold text-foreground truncate">
               {collection.title || "Untitled Collection"}
-            </CardTitle>
-            {collection.description && (
-              <CardDescription className="line-clamp-2">
-                {collection.description}
-              </CardDescription>
+            </h3>
+            {collection.is_open_for_submissions ? (
+              <Badge variant="secondary">Open</Badge>
+            ) : (
+              <Badge variant="outline">Closed</Badge>
             )}
           </div>
-          {collection.is_open_for_submissions ? (
-            <Badge variant="secondary">Open</Badge>
-          ) : (
-            <Badge variant="outline">Closed</Badge>
+
+          {collection.description && (
+            <p className="text-muted-foreground mb-3 line-clamp-2">
+              {collection.description}
+            </p>
           )}
-        </div>
-      </CardHeader>
-      <CardContent>
-        <div className="flex items-center gap-4 text-sm text-muted-foreground mb-4">
-          <span>{artworkCount} artwork{artworkCount !== 1 ? "s" : ""}</span>
-          <span>{surveyCount} survey{surveyCount !== 1 ? "s" : ""}</span>
-        </div>
 
-        {!isOwner && collection.creator && (
-          <p className="text-xs text-muted-foreground mb-4">
-            By {collection.creator.name || collection.creator.email}
-          </p>
-        )}
+          <div className="flex items-center gap-4 text-sm text-muted-foreground mb-4">
+            {!isOwner && collection.creator && (
+              <>
+                <span>By {collection.creator.name || collection.creator.email}</span>
+                <span>&middot;</span>
+              </>
+            )}
+            <span>{artworkCount} artwork{artworkCount !== 1 ? "s" : ""}</span>
+            <span>&middot;</span>
+            <span>{surveyCount} survey{surveyCount !== 1 ? "s" : ""}</span>
+          </div>
 
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" className="flex-1" asChild>
-            <Link to={`/collections/${collection.id}`} viewTransition>View</Link>
-          </Button>
-          {isOwner && collection.is_open_for_submissions && (
-            <Button size="sm" className="flex-1" asChild>
-              <Link to={`/collections/${collection.id}/upload`} viewTransition>Add Art</Link>
+          {/* Action buttons */}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" asChild>
+              <Link to={`/collections/${collection.id}`} viewTransition>
+                <Eye className="w-4 h-4 mr-2" />
+                View
+              </Link>
             </Button>
-          )}
+            {collection.is_open_for_submissions && (
+              <Button asChild>
+                <Link to={`/collections/${collection.id}/upload`} viewTransition>
+                  <Plus className="w-4 h-4 mr-2" />
+                  Add Artwork
+                </Link>
+              </Button>
+            )}
+          </div>
         </div>
-      </CardContent>
+
+        {/* Right side - Artwork thumbnails */}
+        {artworkCount > 0 && (
+          <div className="flex-shrink-0 flex gap-2">
+            {artworks.slice(0, 4).map((artwork: any) => (
+              <Link
+                key={artwork.id}
+                to={`/artwork/${artwork.id}`}
+                viewTransition
+                className="relative w-20 h-20 rounded-lg overflow-hidden bg-muted group"
+              >
+                <img
+                  src={artwork.image_data}
+                  alt={artwork.title}
+                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-110"
+                  style={{ viewTransitionName: `artwork-image-${artwork.id}` }}
+                />
+              </Link>
+            ))}
+            {artworkCount > 4 && (
+              <div className="w-20 h-20 rounded-lg bg-muted flex items-center justify-center text-muted-foreground text-sm font-medium">
+                +{artworkCount - 4}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }

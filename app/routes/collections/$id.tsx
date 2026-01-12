@@ -1,8 +1,8 @@
-import { Link, Form } from "react-router";
+import { Link } from "react-router";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import { EmptyState } from "~/components/empty-state";
-import { Layout } from "~/components/layout";
+import { Layout, PageHeader } from "~/components/layout";
 import { requireUser } from "~/lib/auth.server";
 import { createServerClient } from "~/lib/supabase.server";
 import type { Route } from "./+types/$id";
@@ -21,7 +21,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     .select(`
       *,
       creator:profiles(name, email),
-      artworks(*),
+      artworks(count),
       surveys(count),
       collection_invites(email, accepted_at, user_id)
     `)
@@ -43,16 +43,25 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     throw new Response("Access denied", { status: 403 });
   }
 
+  // Get artworks separately for the grid
+  const { data: artworks } = await supabase
+    .from("artworks")
+    .select("*")
+    .eq("collection_id", params.id)
+    .order("created_at", { ascending: false });
+
   return {
     collection,
+    artworks: artworks || [],
     isOwner,
     userId: user.id,
   };
 }
 
 export default function CollectionDetail({ loaderData }: Route.ComponentProps) {
-  const { collection, isOwner, userId } = loaderData;
+  const { collection, artworks, isOwner, userId } = loaderData;
 
+  const artworkCount = collection.artworks?.[0]?.count ?? 0;
   const surveyCount = collection.surveys?.[0]?.count ?? 0;
   const contributors = collection.collection_invites?.filter(
     (i: any) => i.accepted_at
@@ -67,76 +76,63 @@ export default function CollectionDetail({ loaderData }: Route.ComponentProps) {
       }
     >
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Header */}
-        <div className="mb-8">
-          <div className="flex items-start justify-between mb-4">
-            <div>
-              <div className="flex items-center gap-3 mb-2">
-                <h1 className="font-serif text-3xl font-semibold text-foreground">
-                  {collection.title || "Untitled Collection"}
-                </h1>
-                {collection.is_open_for_submissions ? (
-                  <Badge variant="secondary">Open for Submissions</Badge>
-                ) : (
-                  <Badge variant="outline">Closed</Badge>
-                )}
-              </div>
-              {collection.description && (
-                <p className="text-muted-foreground max-w-2xl">
-                  {collection.description}
-                </p>
+        <PageHeader
+          title={collection.title || "Untitled Collection"}
+          description={collection.description}
+          actions={
+            <div className="flex gap-2">
+              {collection.is_open_for_submissions && (
+                <Button asChild>
+                  <Link to={`/collections/${collection.id}/upload`} viewTransition>
+                    Add Artwork
+                  </Link>
+                </Button>
               )}
-              <p className="text-sm text-muted-foreground mt-2">
-                Curated by {collection.creator?.name || collection.creator?.email}
-                {contributors.length > 0 && (
-                  <> &middot; {contributors.length} contributor{contributors.length !== 1 ? "s" : ""}</>
-                )}
-              </p>
-            </div>
-
-            {isOwner && (
-              <div className="flex gap-2">
-                <Button variant="outline" asChild>
-                  <Link to={`/collections/${collection.id}/settings`} viewTransition>Settings</Link>
-                </Button>
-                <Button variant="outline" asChild>
-                  <Link to={`/collections/${collection.id}/invite`} viewTransition>Invite</Link>
-                </Button>
-                {!collection.is_open_for_submissions && (
-                  <Button asChild>
-                    <Link to={`/collections/${collection.id}/surveys`} viewTransition>
-                      Surveys ({surveyCount})
+              {isOwner && (
+                <>
+                  <Button variant="outline" asChild>
+                    <Link to={`/collections/${collection.id}/settings`} viewTransition>
+                      Settings
                     </Link>
                   </Button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Action bar for contributors */}
-          {collection.is_open_for_submissions && (
-            <div className="flex gap-2 mt-4">
-              <Button asChild>
-                <Link to={`/collections/${collection.id}/upload`} viewTransition>
-                  Add Artwork
-                </Link>
-              </Button>
+                  <Button variant="outline" asChild>
+                    <Link to={`/collections/${collection.id}/invite`} viewTransition>
+                      Invite
+                    </Link>
+                  </Button>
+                </>
+              )}
             </div>
+          }
+        />
+
+        <div className="flex items-center gap-4 text-sm text-muted-foreground mb-8">
+          <span>Curated by {collection.creator?.name || collection.creator?.email}</span>
+          <span>&middot;</span>
+          <span>{artworkCount} artwork{artworkCount !== 1 ? "s" : ""}</span>
+          {contributors.length > 0 && (
+            <>
+              <span>&middot;</span>
+              <span>{contributors.length} contributor{contributors.length !== 1 ? "s" : ""}</span>
+            </>
           )}
-
-          {!collection.is_open_for_submissions && !isOwner && (
-            <div className="mt-4">
-              <Button variant="outline" asChild>
-                <Link to={`/collections/${collection.id}/surveys`} viewTransition>
-                  View Surveys ({surveyCount})
-                </Link>
-              </Button>
-            </div>
+          <span>&middot;</span>
+          {collection.is_open_for_submissions ? (
+            <Badge variant="secondary">Open for submissions</Badge>
+          ) : (
+            <Badge variant="outline">Closed</Badge>
+          )}
+          {!collection.is_open_for_submissions && (
+            <Button variant="link" size="sm" className="p-0 h-auto" asChild>
+              <Link to={`/collections/${collection.id}/surveys`} viewTransition>
+                {surveyCount} survey{surveyCount !== 1 ? "s" : ""}
+              </Link>
+            </Button>
           )}
         </div>
 
         {/* Artworks Grid */}
-        {collection.artworks?.length === 0 ? (
+        {artworks.length === 0 ? (
           <EmptyState
             icon={
               <svg
@@ -171,7 +167,7 @@ export default function CollectionDetail({ loaderData }: Route.ComponentProps) {
           />
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {collection.artworks?.map((artwork: any) => (
+            {artworks.map((artwork: any) => (
               <ArtworkCard
                 key={artwork.id}
                 artwork={artwork}
@@ -196,13 +192,13 @@ function ArtworkCard({
     <Link
       to={`/artwork/${artwork.id}`}
       viewTransition
-      className="group relative bg-card rounded border border-border overflow-hidden block hover:border-primary/50 transition-colors"
+      className="group relative bg-card rounded-lg border border-border overflow-hidden block hover:border-primary/50 transition-colors"
     >
       <div className="aspect-square bg-muted overflow-hidden">
         <img
           src={artwork.image_data}
           alt={artwork.title}
-          className="w-full h-full object-cover"
+          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
           style={{ viewTransitionName: `artwork-image-${artwork.id}` }}
         />
       </div>

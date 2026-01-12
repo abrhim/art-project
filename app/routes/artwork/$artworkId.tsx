@@ -1,4 +1,7 @@
+import { useState, useEffect } from "react";
 import { Link } from "react-router";
+import { Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import { TransformWrapper, TransformComponent, useControls } from "react-zoom-pan-pinch";
 import { Button } from "~/components/ui/button";
 import { Badge } from "~/components/ui/badge";
 import { Layout } from "~/components/layout";
@@ -67,8 +70,98 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   };
 }
 
+function ZoomControls() {
+  const { zoomIn, zoomOut, resetTransform } = useControls();
+  return (
+    <div className="absolute bottom-20 sm:bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 sm:gap-2 bg-black/80 backdrop-blur-sm rounded-full px-2 sm:px-3 py-1.5 sm:py-2 border border-white/20 shadow-lg z-10">
+      <button
+        onClick={() => zoomOut()}
+        className="p-2.5 sm:p-2 rounded-full hover:bg-white/20 transition-colors text-white"
+        aria-label="Zoom out"
+      >
+        <ZoomOut className="w-5 h-5" />
+      </button>
+      <button
+        onClick={() => resetTransform()}
+        className="p-2.5 sm:p-2 rounded-full hover:bg-white/20 transition-colors text-white"
+        aria-label="Reset zoom"
+      >
+        <RotateCcw className="w-5 h-5" />
+      </button>
+      <button
+        onClick={() => zoomIn()}
+        className="p-2.5 sm:p-2 rounded-full hover:bg-white/20 transition-colors text-white"
+        aria-label="Zoom in"
+      >
+        <ZoomIn className="w-5 h-5" />
+      </button>
+    </div>
+  );
+}
+
+function ImageViewer({
+  src,
+  alt,
+  onClose
+}: {
+  src: string;
+  alt: string;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black">
+      <button
+        onClick={onClose}
+        className="absolute top-4 right-4 z-10 p-2.5 sm:p-2 rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white"
+        aria-label="Close viewer"
+      >
+        <X className="w-6 h-6" />
+      </button>
+
+      <TransformWrapper
+        initialScale={1}
+        minScale={0.5}
+        maxScale={5}
+        centerOnInit
+        wheel={{ step: 0.1 }}
+        doubleClick={{ mode: "toggle", step: 2 }}
+        pinch={{ step: 5 }}
+      >
+        <ZoomControls />
+        <TransformComponent
+          wrapperClass="!w-full !h-full"
+          contentClass="!w-full !h-full flex items-center justify-center"
+        >
+          <img
+            src={src}
+            alt={alt}
+            className="max-w-full max-h-full object-contain select-none"
+            draggable={false}
+          />
+        </TransformComponent>
+      </TransformWrapper>
+
+      <div className="absolute bottom-4 left-4 right-4 sm:left-auto sm:right-4 text-center sm:text-right text-xs sm:text-sm text-white/50">
+        <span className="hidden sm:inline">Scroll to zoom, drag to pan, double-click to toggle</span>
+        <span className="sm:hidden">Pinch to zoom, drag to pan, double-tap to toggle</span>
+      </div>
+    </div>
+  );
+}
+
 export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
   const { artwork, collection, contributor, isContributor } = loaderData;
+  const [isViewerOpen, setIsViewerOpen] = useState(false);
 
   return (
     <Layout
@@ -85,13 +178,21 @@ export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
           {/* Image */}
           <div className="relative">
             <div className="sticky top-8">
-              <div className="bg-card rounded border border-border overflow-hidden">
+              <div className="bg-card rounded border border-border overflow-hidden relative group">
                 <img
                   src={artwork.image_data}
                   alt={artwork.title}
-                  className="w-full h-auto"
+                  className="w-full h-auto cursor-pointer"
                   style={{ viewTransitionName: `artwork-image-${artwork.id}` }}
+                  onClick={() => setIsViewerOpen(true)}
                 />
+                <button
+                  onClick={() => setIsViewerOpen(true)}
+                  className="absolute bottom-3 right-3 p-2 rounded-full bg-background/80 backdrop-blur-sm border border-border opacity-0 group-hover:opacity-100 transition-opacity hover:bg-background"
+                  aria-label="View full size"
+                >
+                  <Maximize2 className="w-5 h-5" />
+                </button>
               </div>
             </div>
           </div>
@@ -175,6 +276,14 @@ export default function ArtworkDetail({ loaderData }: Route.ComponentProps) {
           </div>
         </div>
       </main>
+
+      {isViewerOpen && (
+        <ImageViewer
+          src={artwork.image_data}
+          alt={artwork.title}
+          onClose={() => setIsViewerOpen(false)}
+        />
+      )}
     </Layout>
   );
 }
